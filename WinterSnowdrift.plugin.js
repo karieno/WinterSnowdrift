@@ -1,8 +1,8 @@
 /**
  * @name WinterSnowdrift
  * @description Новогодний снег, гирлянды, морозная обводка интерфейса и интерактивный сугроб со снеговиком.
- * @version 1.0.0
- * @author karieno
+ * @version 2.3.5
+ * @author kolya
  */
 
 const ZONE_H = 148;
@@ -10,6 +10,7 @@ const ROLLER_BASE_R = 9;
 const ROLLER_MAX_R = 26;
 const MAX_RESTING_BALLS = 5;
 const BALL_MIN_GAP = 4;
+const MAX_SNOWMAN_BALLS = 9;
 
 const GARLAND_CANVAS_H = 320;
 const GARLAND_SEGS_PER_SWAG = 5;
@@ -821,7 +822,7 @@ module.exports = class WinterSnowdrift {
         if (ly >= ZONE_H - h - 1.5 && ly <= ZONE_H + 4) return true;
         if (this.snowmanStage > 0) {
             const g = this._snowmanGeometry();
-            const count = Math.min(this.snowmanStage, g.balls.length);
+            const count = g.balls.length;
             for (let i = 0; i < count; i++) {
                 const b = g.balls[i];
                 const dx = lx - b.x;
@@ -1522,7 +1523,7 @@ module.exports = class WinterSnowdrift {
     _updateRolling(lx, ly) {
         if (!this.dragging || !this.pressStart) return;
         if (!this.pressMoved) {
-            if (Math.hypot(lx - this.pressStart.x, ly - this.pressStart.y) < 3) return;
+            if (Math.hypot(lx - this.pressStart.x, ly - this.pressStart.y) < 6) return;
             this.pressMoved = true;
         }
         const cursorPad = Math.max(12, this.settings.cursorRadius * 0.6);
@@ -1596,6 +1597,17 @@ module.exports = class WinterSnowdrift {
         const lx = e.clientX - this.driftLeft;
         const ly = e.clientY - (this.driftTop - ZONE_H);
         if (e.pointerType === "mouse" && e.button === 2) {
+            const restIndex = this._hitRestingBall(lx, ly);
+            if (restIndex >= 0) {
+                e.preventDefault();
+                e.stopPropagation();
+                this._removeRestingBall(restIndex);
+                this._suppressContextUntil = performance.now() + 700;
+                this._suppressClickUntil = performance.now() + 450;
+                this.hovering = false;
+                this.wasHovering = false;
+                return;
+            }
             const index = this._hitSnowmanBall(lx, ly);
             if (index < 0) return;
             e.preventDefault();
@@ -1634,7 +1646,8 @@ module.exports = class WinterSnowdrift {
         }
         document.body?.classList.remove("wsdw-snow-grabbing");
         const cancelled = Boolean(e && e.type === "pointercancel");
-        const moved = this.pressMoved;
+        const rl = this.roller;
+        const moved = this.pressMoved && (!rl || rl.dist > 6);
         const start = this.pressStart;
         const isClick = !cancelled && !moved && Boolean(start) && this._hitTest(start.x, start.y, false);
         this.dragging = false;
@@ -1646,13 +1659,17 @@ module.exports = class WinterSnowdrift {
         if (start) this.lastHoverLocal = { x: start.x, y: start.y };
         if (isClick) {
             this.roller = null;
-            if (start && this.snowmanStage >= 4 && !this.melting && this._pointOnSnowman(start.x, start.y)) {
+            if (start && !this.melting && this._pointOnSnowman(start.x, start.y)) {
                 this._meltSnowman();
-            } else if (start) {
-                this._erodeAt(start.x, start.y, 0.11, "click");
+            } else {
+                const restIndex = start ? this._hitRestingBall(start.x, start.y) : -1;
+                if (restIndex >= 0) {
+                    this._removeRestingBall(restIndex);
+                } else if (start) {
+                    this._erodeAt(start.x, start.y, 0.11, "click");
+                }
             }
         } else {
-            const rl = this.roller;
             this.roller = null;
             if (rl && rl.visible && rl.dist > 2) this._releaseBall(rl);
         }
@@ -1691,7 +1708,7 @@ module.exports = class WinterSnowdrift {
     _hitSnowmanBall(lx, ly) {
         if (this.snowmanStage <= 0 || this.melting) return -1;
         const g = this._snowmanGeometry();
-        const count = Math.min(this.snowmanStage, g.balls.length);
+        const count = g.balls.length;
         for (let i = count - 1; i >= 0; i--) {
             const b = g.balls[i];
             const dx = lx - b.x;
@@ -1702,10 +1719,36 @@ module.exports = class WinterSnowdrift {
         return -1;
     }
 
+    _hitRestingBall(lx, ly) {
+        for (let i = this.snowBalls.length - 1; i >= 0; i--) {
+            const b = this.snowBalls[i];
+            const by = this._restingY(b.x, b.r);
+            const dx = lx - b.x;
+            const dy = ly - by;
+            const rr = b.r + 2.5;
+            if (dx * dx + dy * dy <= rr * rr) return i;
+        }
+        return -1;
+    }
+
+    _removeRestingBall(index) {
+        if (index < 0 || index >= this.snowBalls.length) return false;
+        const b = this.snowBalls.splice(index, 1)[0];
+        const baseX = this.driftLeft;
+        const baseY = this.driftTop - ZONE_H;
+        const cy = this._restingY(b.x, b.r);
+        for (let k = 0; k < 10; k++) {
+            const ang = Math.random() * Math.PI * 2;
+            const rad = Math.sqrt(Math.random()) * b.r * 0.85;
+            this._emitWipeParticle(baseX + b.x + Math.cos(ang) * rad, baseY + cy + Math.sin(ang) * rad);
+        }
+        return true;
+    }
+
     _removeSnowmanBall(index) {
         if (this.melting || this.snowmanStage <= 0) return false;
         const g = this._snowmanGeometry();
-        const count = Math.min(this.snowmanStage, g.balls.length);
+        const count = g.balls.length;
         if (index < 0 || index >= count) return false;
         const removed = g.balls.slice(index, count);
         const baseX = this.driftLeft;
@@ -1737,6 +1780,14 @@ module.exports = class WinterSnowdrift {
         }
         const lx = e.clientX - this.driftLeft;
         const ly = e.clientY - (this.driftTop - ZONE_H);
+        const restIndex = this._hitRestingBall(lx, ly);
+        if (restIndex >= 0) {
+            e.preventDefault();
+            e.stopPropagation();
+            this._removeRestingBall(restIndex);
+            this._suppressContextUntil = now + 700;
+            return;
+        }
         const index = this._hitSnowmanBall(lx, ly);
         if (index < 0) return;
         e.preventDefault();
@@ -1763,7 +1814,7 @@ module.exports = class WinterSnowdrift {
         if (ly >= ZONE_H - h - reach && ly <= ZONE_H + 4) return true;
         if (this.snowmanStage > 0) {
             const g = this._snowmanGeometry();
-            const count = Math.min(this.snowmanStage, g.balls.length);
+            const count = g.balls.length;
             for (let i = 0; i < count; i++) {
                 const b = g.balls[i];
                 const dx = lx - b.x;
@@ -1885,7 +1936,7 @@ module.exports = class WinterSnowdrift {
     _pointOnSnowman(lx, ly) {
         if (this.snowmanStage <= 0) return false;
         const g = this._snowmanGeometry();
-        const count = Math.min(this.snowmanStage, g.balls.length);
+        const count = g.balls.length;
         for (let i = 0; i < count; i++) {
             const b = g.balls[i];
             const dx = lx - b.x;
@@ -1905,14 +1956,14 @@ module.exports = class WinterSnowdrift {
         const y = pos.y;
         const snapBonus = this.settings.cursorRadius * 0.35;
         if (!this.melting) {
-            if (this.snowmanStage >= 2 && this.snowmanStage < 4) {
+            if (this.snowmanStage >= 1 && this.snowmanStage < MAX_SNOWMAN_BALLS) {
                 const g = this._snowmanGeometry();
-                const count = Math.min(this.snowmanStage, g.balls.length);
-                for (let i = 0; i < count; i++) {
+                const count = g.balls.length;
+                for (let i = count - 1; i >= 0; i--) {
                     const b = g.balls[i];
                     const dx = x - b.x;
                     const dy = y - b.y;
-                    const reach = b.r + r * 0.6 + 14 + snapBonus;
+                    const reach = b.r + r * 0.6 + 20 + snapBonus;
                     if (dx * dx + dy * dy <= reach * reach) {
                         this.snowmanStage += 1;
                         this.popT = 0;
@@ -1931,7 +1982,7 @@ module.exports = class WinterSnowdrift {
                     const dx = x - b.x;
                     const dy = y - by;
                     const dist = Math.hypot(dx, dy);
-                    const reach = b.r + r * 0.55 + 16 + snapBonus;
+                    const reach = b.r + r * 0.55 + 18 + snapBonus;
                     if (dist <= reach && dist < bestDist) {
                         bestDist = dist;
                         best = i;
@@ -1964,7 +2015,7 @@ module.exports = class WinterSnowdrift {
         }
         if (this.snowmanStage >= 1) {
             const g = this._snowmanGeometry();
-            const count = Math.min(this.snowmanStage, g.balls.length);
+            const count = g.balls.length;
             for (let i = 0; i < count; i++) {
                 const b = g.balls[i];
                 if (Math.abs(x - b.x) < (r + b.r) * 0.95 + BALL_MIN_GAP) return false;
@@ -1974,7 +2025,7 @@ module.exports = class WinterSnowdrift {
     }
 
     _meltSnowman() {
-        if (this.melting || this.snowmanStage < 4) return;
+        if (this.melting || this.snowmanStage <= 0) return;
         if (this.snowmanBaseX == null) this.snowmanBaseX = this._snowmanX();
         this._emitSculptBurst(this.snowmanBaseX);
         this.melting = true;
@@ -2018,7 +2069,7 @@ module.exports = class WinterSnowdrift {
     _emitMeltDrop() {
         if (!this.erosion || this.width <= 0 || this.spray.length >= 560) return;
         const g = this._snowmanGeometry();
-        const count = Math.max(1, Math.min(4, this.snowmanStage));
+        const count = Math.max(1, g.balls.length);
         const ball = g.balls[Math.floor(Math.random() * count)] || g.balls[0];
         const angle = Math.random() * Math.PI * 2;
         const rad = Math.sqrt(Math.random()) * ball.r * 0.85;
@@ -2097,18 +2148,20 @@ module.exports = class WinterSnowdrift {
     _snowmanGeometry() {
         const sx = this.snowmanBaseX != null ? this.snowmanBaseX : this._snowmanX();
         const surf = ZONE_H - this._currentHeightAt(sx);
+        const count = Math.max(1, Math.min(MAX_SNOWMAN_BALLS, this.snowmanStage || 1));
         const r0 = 18 * (this.snowmanScale || 1);
-        const r1 = r0 * 0.74;
-        const r2 = r0 * 0.58;
-        const r3 = r0 * 0.46;
-        const y0 = surf + 3 - r0;
-        const y1 = y0 - (r0 + r1) * 0.8;
-        const y2 = y1 - (r1 + r2) * 0.8;
-        const y3 = y2 - (r2 + r3) * 0.8;
-        return {
-            sx, surf, anchorY: surf + 3,
-            balls: [{ x: sx, y: y0, r: r0 }, { x: sx, y: y1, r: r1 }, { x: sx, y: y2, r: r2 }, { x: sx, y: y3, r: r3 }]
-        };
+        const ratios = [1, 0.74, 0.58, 0.46, 0.38, 0.32, 0.27, 0.23, 0.20];
+        const balls = [];
+        let prevY = surf + 3;
+        let prevR = 0;
+        for (let i = 0; i < count; i++) {
+            const r = r0 * (ratios[i] || Math.max(0.16, 0.46 * Math.pow(0.82, i - 3)));
+            const y = i === 0 ? surf + 3 - r : prevY - (prevR + r) * 0.8;
+            balls.push({ x: sx, y, r });
+            prevY = y;
+            prevR = r;
+        }
+        return { sx, surf, anchorY: surf + 3, balls };
     }
 
     _drawDrift() {
@@ -2228,7 +2281,8 @@ module.exports = class WinterSnowdrift {
     }
 
     _drawTwigArms(ctx, g) {
-        const m = g.balls[2];
+        const m = g.balls[Math.min(2, g.balls.length - 1)];
+        if (!m) return;
         const r = m.r;
         ctx.save();
         ctx.strokeStyle = "#5c3d2a";
@@ -2244,7 +2298,8 @@ module.exports = class WinterSnowdrift {
     }
 
     _drawSnowmanFace(ctx, g) {
-        const h = g.balls[3];
+        const h = g.balls[g.balls.length - 1];
+        if (!h) return;
         const r = h.r;
         const f = Math.max(0.72, r / 8.7);
         ctx.save();
@@ -2265,21 +2320,22 @@ module.exports = class WinterSnowdrift {
     }
 
     _drawSnowmanButtons(ctx, g, stage) {
-        const b1 = g.balls[1];
-        const b2 = g.balls[2];
-        const s1 = Math.max(0.85, b1.r / 13);
-        const s2 = Math.max(0.8, b2.r / 10.5);
+        const topIndex = stage >= 4 ? g.balls.length - 1 : g.balls.length;
         ctx.save();
         ctx.fillStyle = "#2a3544";
-        const buttons = [[b1.x, b1.y - b1.r * 0.12, 1.5 * s1], [b1.x, b1.y + b1.r * 0.34, 1.45 * s1]];
-        if (stage >= 3) {
-            buttons.push([b2.x, b2.y - b2.r * 0.10, 1.4 * s2]);
-            buttons.push([b2.x, b2.y + b2.r * 0.38, 1.35 * s2]);
-        }
-        for (const [x, y, r] of buttons) {
-            ctx.beginPath();
-            ctx.arc(x, y, r, 0, Math.PI * 2);
-            ctx.fill();
+        for (let i = 1; i < topIndex; i++) {
+            const b = g.balls[i];
+            if (!b) continue;
+            const s = Math.max(0.75, b.r / 11);
+            const pts = [
+                [b.x, b.y - b.r * 0.15, 1.45 * s],
+                [b.x, b.y + b.r * 0.30, 1.40 * s]
+            ];
+            for (const [px, py, pr] of pts) {
+                ctx.beginPath();
+                ctx.arc(px, py, pr, 0, Math.PI * 2);
+                ctx.fill();
+            }
         }
         ctx.restore();
     }
@@ -2321,7 +2377,7 @@ module.exports = class WinterSnowdrift {
             ctx.restore();
         }
         if (this.snowmanStage <= 0) return;
-        const stage = Math.min(4, this.snowmanStage);
+        const stage = Math.min(MAX_SNOWMAN_BALLS, this.snowmanStage);
         const pop = this._easeOutBack(this._clamp(this.popT, 0, 1));
         let alpha = 1, scaleX = 1, scaleY = 1;
         if (this.melting) {
@@ -2336,16 +2392,13 @@ module.exports = class WinterSnowdrift {
         ctx.translate(-g.sx, -g.anchorY);
         ctx.globalAlpha = alpha;
         const ballScale = (index) => (index === stage - 1 ? pop : 1);
-        this._drawSnowBall(ctx, g.balls[0].x, g.balls[0].y, g.balls[0].r, ballScale(0));
-        if (stage >= 2) this._drawSnowBall(ctx, g.balls[1].x, g.balls[1].y, g.balls[1].r, ballScale(1));
-        if (stage >= 3) {
-            this._drawTwigArms(ctx, g);
-            this._drawSnowBall(ctx, g.balls[2].x, g.balls[2].y, g.balls[2].r, ballScale(2));
+        for (let i = 0; i < stage; i++) {
+            const b = g.balls[i];
+            if (!b) break;
+            if (i === 2 && stage >= 3) this._drawTwigArms(ctx, g);
+            this._drawSnowBall(ctx, b.x, b.y, b.r, ballScale(i));
         }
-        if (stage >= 4) {
-            this._drawSnowBall(ctx, g.balls[3].x, g.balls[3].y, g.balls[3].r, ballScale(3));
-            this._drawSnowmanFace(ctx, g);
-        }
+        if (stage >= 4) this._drawSnowmanFace(ctx, g);
         if (stage >= 2) this._drawSnowmanButtons(ctx, g, stage);
         ctx.restore();
     }
